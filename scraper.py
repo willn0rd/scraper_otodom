@@ -17,9 +17,9 @@ import csv
 import random
 import re
 import time
-from datetime import datetime
-from xxlimited_35 import Null
+import json
 
+from datetime import datetime
 from curl_cffi import requests as cf_requests
 from bs4 import BeautifulSoup
 
@@ -29,27 +29,56 @@ BASE_URL = "https://www.otodom.pl/pl/wyniki/sprzedaz/mieszkanie,rynek-wtorny/cal
 
 CHROME_VERSIONS = ["chrome110", "chrome116", "chrome119", "chrome124"]
 
+HEADERS = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept-Language": "pl-PL,pl;q=0.9,en;q=0.8"
+    }
+
 CSV_FIELDS = [
     "id", "cena_pln", "cena_za_m2",
     "powierzchnia_m2", "liczba_pokoi",
-    "miasto", "dzielnica", "url", "data_scrape",
+    "miasto", "dzielnica", "latitude",
+    "longitude", "data_scrape",
 ]
+
+#mierzenie czasu
+start_time = time.perf_counter()
+
+# ── HTTP ────────────────────────────────────────────────────────────────────────
+def get_session() -> cf_requests.Session:
+    session = cf_requests.Session(impersonate=random.choice(CHROME_VERSIONS))
+    session.headers.update({
+        "Accept-Language": "pl-PL,pl;q=0.9,en-US;q=0.8",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Referer": "https://www.google.com/",
+        "DNT": "1",
+    })
+    return session
+
+session = cf_requests.Session(impersonate=random.choice(CHROME_VERSIONS))
+
+def fetch_page(session, page: int):
+    url = f"{BASE_URL}?page={page}"
+    print(f"  → Strona {page}: {url}")
+    try:
+        resp = session.get(url, timeout=20)
+        if resp.status_code == 403:
+            print("  [!] 403 — spróbuj za chwilę lub użyj VPN.")
+            return None
+        if resp.status_code != 200:
+            print(f"  [!] HTTP {resp.status_code}")
+            return None
+        print(f"  ✓ OK ({len(resp.text):,} znaków)".replace(",", " "))
+        return BeautifulSoup(resp.text, "html.parser")
+    except Exception as e:
+        print(f"  [!] Błąd: {e}")
+        return None
 
 # ── Parsowanie ──────────────────────────────────────────────────────────────────
 
 def parse_listing(article_soup) -> dict:
     data = {f: None for f in CSV_FIELDS}
     data["data_scrape"] = datetime.now().isoformat(timespec="seconds")
-
-    # ── URL i ID ──
-    link = article_soup.find("a", href=True)
-    if link:
-        href = link["href"]
-        data["url"] = f"https://www.otodom.pl{href}" if href.startswith("/") else href
-    if data["url"]:
-        m = re.search(r"-(\d+)$", data["url"].rstrip("/"))
-        if m:
-            data["id"] = m.group(1)
 
     # ── Miasto i dzielnica ──
     miasto_el = article_soup.select_one("[data-sentry-component='Address']")
@@ -61,14 +90,21 @@ def parse_listing(article_soup) -> dict:
             dzielnica_el = article_soup.select_one("[data-sentry-component='Address']")
             if dzielnica_el:
                 dzielnica_text = dzielnica_el.get_text(strip=True)
-                dzielnica = re.search(r"(Bemowo)|(Białołęka)|(Bielany)|(Mokotów)|(Ochota)|(Praga-Południe)|(Praga-Północ)|(Rembertów)|(Śródmieście)|(Targówek)|(Ursus)|(Ursynów)|(Wawer)|(Wesoła)|(Wilanów)|(Włochy)|(Wola)|(Żoliborz)|(Stare Miasto)|(Grzegórzki)|(Prądnik Czerwony)|(Prądnik Biały)|(Krowodrza)|(Bronowice)|(Zwierzyniec)|(Dębniki)|(Łagiewniki-Borek Fałęcki)|(Swoszowice)|(Podgórze Duchackie)|(Bieżanów-Prokocim)|(Podgórze)|(Czyżyny)|(Mistrzejowice)|(Bieńczyce)|(Kocmyrzów-Luborzyca)|(Nowa Huta)|(Fabryczna)|(Krzyki)|(Psie Pole)|(Aniołki)|(Brętowo)|(Brzeźno)|(Chełm)|(Jasień)|(Kokoszki)|(Krakowiec-Górki Zachodnie)|(Letnica)|(Matarnia)|(Młyniska)|(Nowy Port)|(Oliwa)|(Olszynka)|(Orunia-Św. Wojciech-Lipce)|(Orunia Górna-Gdańsk Południe)|(Osowa)|(Piecki-Migowo)|(Przeróbka)|(Przymorze Małe)|(Przymorze Wielkie)|(Rudno)|(Siedlce)|(Stogi)|(Suchanino)|(Ujeścisko-Łostowice)|(VII Dwór)|(Wrzeszcz Dolny)|(Wrzeszcz Górny)|(Wyspa Sobieszewska)|(Zaspa-Młyniec)|(Zaspa-Rozstaje)|(Żabianka-Wejhera-Jelitkowo-Tysiąclecia)|(Grunwald)|(Jeżyce)|(Nowe Miasto)|(Wilda)",dzielnica_text)
+                dzielnica = re.search(
+                    r"(Bemowo)|(Białołęka)|(Bielany)|(Mokotów)|(Ochota)|(Praga-Południe)|(Praga-Północ)|(Rembertów)|(Śródmieście)|(Targówek)|(Ursus)|(Ursynów)|(Wawer)|(Wesoła)|(Wilanów)|(Włochy)|(Wola)|(Żoliborz)|"
+                    r"(Stare Miasto)|(Grzegórzki)|(Prądnik Czerwony)|(Prądnik Biały)|(Krowodrza)|(Bronowice)|(Zwierzyniec)|(Dębniki)|(Łagiewniki-Borek Fałęcki)|(Swoszowice)|(Podgórze Duchackie)|(Bieżanów-Prokocim)|(Podgórze)|(Czyżyny)|(Mistrzejowice)|(Bieńczyce)|(Kocmyrzów-Luborzyca)|(Nowa Huta)|"
+                    r"(Fabryczna)|(Krzyki)|(Psie Pole)|"
+                    r"(Aniołki)|(Brętowo)|(Brzeźno)|(Chełm)|(Jasień)|(Kokoszki)|(Krakowiec-Górki Zachodnie)|(Letnica)|(Matarnia)|(Młyniska)|(Nowy Port)|(Oliwa)|(Olszynka)|(Orunia-Św. Wojciech-Lipce)|(Orunia Górna-Gdańsk Południe)|(Osowa)|(Piecki-Migowo)|(Przeróbka)|(Przymorze Małe)|(Przymorze Wielkie)|(Rudno)|(Siedlce)|(Stogi)|(Suchanino)|(Ujeścisko-Łostowice)|(VII Dwór)|(Wrzeszcz Dolny)|(Wrzeszcz Górny)|(Wyspa Sobieszewska)|(Zaspa-Młyniec)|(Zaspa-Rozstaje)|(Żabianka-Wejhera-Jelitkowo-Tysiąclecia)|"
+                    r"(Grunwald)|(Jeżyce)|(Nowe Miasto)|(Wilda)|(Łazarz)|(Rataje)|(Piątkowo)|(Winogrady)|(Naramowice)|(Górczyn)|(Ogrody)|(Sołacz)|(Strzeszyn)|(Winiary)|(Dębiec)|(Świerczewo)|(Junikowo)|(Ławica)|(Antoninek)|(Kobylepole)|(Morasko)|(Umultowo)|(Chwaliszewo)|(Malta)",
+                    dzielnica_text
+                )
                 if dzielnica:
                     data["dzielnica"] = str(dzielnica.group())
                 else:
-                    data["dzielnica"] = str(Null)
+                    data["dzielnica"] = str("")
         else:
-            data["miasto"] = str(Null)
-            data["dzielnica"] = str(Null)
+            data["miasto"] = str("")
+            data["dzielnica"] = str("")
 
     # ── Cena główna ──
     for sel in [
@@ -97,6 +133,65 @@ def parse_listing(article_soup) -> dict:
                 if digits and len(digits) >= 3:
                     data["cena_za_m2"] = int(digits)
                     break
+    # ── Koordynaty i ID ──
+
+    if miasto:
+        print("Miasto z listy - przechodzę do podstrony")
+
+        link_el = article_soup.select_one('a[data-cy="listing-item-link"]')
+        latitude = None
+        longitude = None
+        oferta_id = None
+
+        if link_el:
+            href = link_el.get('href')
+            url_oferty = href if href.startswith('http') else "https://www.otodom.pl" + href
+
+            try:
+                time.sleep(random.uniform(0.8, 2.0))
+
+                sub_response = session.get(url_oferty, headers=HEADERS, timeout=10)
+
+                if sub_response.status_code == 200:
+                    sub_soup = BeautifulSoup(sub_response.text, "html.parser")
+                    sub_script = sub_soup.find("script", id="__NEXT_DATA__")
+
+                    if sub_script:
+                        payload = json.loads(sub_script.string)
+                        page_props = payload.get('props', {}).get('pageProps', {})
+                        ad_data = page_props.get('ad', {}) if isinstance(page_props, dict) else {}
+
+                        if isinstance(ad_data, dict):
+                            # Pobieranie unikalnego ID oferty
+                            oferta_id = ad_data.get('publicId') or ad_data.get('id')
+
+                            # Pobieranie współrzędnych geograficznych
+                            location_data = ad_data.get('location', {})
+                            if isinstance(location_data, dict):
+                                coordinates = location_data.get('coordinates', {})
+                                if isinstance(coordinates, dict):
+                                    latitude = coordinates.get('latitude')
+                                    longitude = coordinates.get('longitude')
+                        else:
+                            #fallback w razie gdyby ID okazało się intem
+                            oferta_id = ad_data if ad_data else "Nieznane"
+
+                    # zapisywanie wyników z podstrony
+                if oferta_id:
+                    data["id"] = str(oferta_id)
+                else:
+                    data["id"] = str("")
+
+                if latitude and longitude:
+                    data["latitude"] = float(latitude)
+                    data["longitude"] = float(longitude)
+                else:
+                    data["latitude"] = float("")
+                    data["longitude"] = float("")
+            except Exception as e:
+                print(f"  [Podstrona] Błąd połączenia lub parsowania: {e}")
+    else:
+        print("Miasto spoza listy - pomijam podstronę")
 
     # ── Pozostałe pola z tekstu ──
     params_text = article_soup.get_text(" ", strip=True)
@@ -114,38 +209,6 @@ def parse_listing(article_soup) -> dict:
         data["liczba_pokoi"] = int(pokoje_match.group(1))
 
     return data
-
-
-# ── HTTP ────────────────────────────────────────────────────────────────────────
-
-def get_session() -> cf_requests.Session:
-    session = cf_requests.Session(impersonate=random.choice(CHROME_VERSIONS))
-    session.headers.update({
-        "Accept-Language": "pl-PL,pl;q=0.9,en-US;q=0.8",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-        "Referer": "https://www.google.com/",
-        "DNT": "1",
-    })
-    return session
-
-
-def fetch_page(session, page: int):
-    url = f"{BASE_URL}?page={page}"
-    print(f"  → Strona {page}: {url}")
-    try:
-        resp = session.get(url, timeout=20)
-        if resp.status_code == 403:
-            print("  [!] 403 — spróbuj za chwilę lub użyj VPN.")
-            return None
-        if resp.status_code != 200:
-            print(f"  [!] HTTP {resp.status_code}")
-            return None
-        print(f"  ✓ OK ({len(resp.text):,} znaków)".replace(",", " "))
-        return BeautifulSoup(resp.text, "html.parser")
-    except Exception as e:
-        print(f"  [!] Błąd: {e}")
-        return None
-
 
 # ── Główna logika ───────────────────────────────────────────────────────────────
 
@@ -205,3 +268,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+end_time = time.perf_counter()
+execution_time = end_time - start_time
+print(f"Czas wykonania: {execution_time:.6f} sekund")
